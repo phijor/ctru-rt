@@ -4,13 +4,13 @@
 
 use crate::heap::PageBufferSize;
 use crate::ipc::{MappedReadableBuffer, MappedWritableBuffer, StaticBuffer};
+use crate::os::mem::MemoryBlock;
 use crate::ports::srv::Srv;
 use crate::{
-    heap::PageBuffer,
     ipc::{IpcRequest, IpcResult, Parameter, ThisProcessId},
-    os::{AsHandle, BorrowedHandle, OwnedHandle, mem::MemoryPermission},
+    os::{AsHandle, OwnedHandle},
     result::Result as SystemResult,
-    svc::{self, Timeout},
+    svc::Timeout,
 };
 
 use core::ffi::CStr;
@@ -41,17 +41,21 @@ pub use udp::UdpSocket;
 #[derive(Debug)]
 pub struct Soc {
     handle: OwnedHandle,
-    context: Context,
+    context: MemoryBlock,
 }
 
 impl Soc {
     pub fn init(srv: &Srv, context_size: PageBufferSize) -> SystemResult<Self> {
-        let context = Context::new(context_size)?;
+        debug!(
+            "Allocating SOC context of {pages:#0x} page(s)",
+            pages = context_size.pages()
+        );
+        let context = MemoryBlock::new(context_size)?;
         let handle = srv.get_service_handle("soc:U")?;
 
         debug!("Got service handle: {:08x?}", handle);
         let _reply = IpcRequest::command(0x1)
-            .parameter(context.buffer.size())
+            .parameter(context.size())
             .translate_parameter(ThisProcessId)
             .translate_parameter(context.as_handle())
             .dispatch(&handle)?;
@@ -359,39 +363,6 @@ impl Soc {
 impl Drop for Soc {
     fn drop(&mut self) {
         let _ = self.shutdown_sockets();
-    }
-}
-
-#[derive(Debug)]
-struct Context {
-    handle: OwnedHandle,
-    buffer: PageBuffer,
-}
-
-impl Context {
-    fn new(size: PageBufferSize) -> SystemResult<Self> {
-        debug!(
-            "Allocating SOC context of {pages:#0x} page(s)",
-            pages = size.pages()
-        );
-        let mut buffer = PageBuffer::allocate(size).expect("Context allocation failed");
-
-        debug!("Creating memory block for buffer {:?}", buffer);
-        let handle = unsafe {
-            svc::create_memory_block(
-                buffer.as_mut_ptr(),
-                MemoryPermission::None,
-                MemoryPermission::Rw,
-            )?
-        };
-        debug!("Got buffer handle: {:08x?}", handle);
-        Ok(Context { handle, buffer })
-    }
-}
-
-impl AsHandle for Context {
-    fn as_handle(&self) -> BorrowedHandle<'_> {
-        self.handle.as_handle()
     }
 }
 
