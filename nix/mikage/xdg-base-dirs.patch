@@ -1,0 +1,48 @@
+Honor the XDG base directories and look up aes_keys.txt in the data directory.
+
+The config, data and cache directories were hardcoded to ~/.config/mikage,
+~/.local/share/mikage and ~/.cache/mikage. Use $XDG_CONFIG_HOME/mikage,
+$XDG_DATA_HOME/mikage and $XDG_CACHE_HOME/mikage instead if the respective
+variable is set to an absolute path.
+
+The AES key database was only read from ./aes_keys.txt. Read it from the data
+directory first, and fall back to the working directory.
+
+diff --git a/source/gui-sdl/main.cpp b/source/gui-sdl/main.cpp
+--- a/source/gui-sdl/main.cpp
++++ b/source/gui-sdl/main.cpp
+@@ -189,9 +189,17 @@ int main(int argc, char* argv[]) {
+             }
+             return path.replace(0, 6, home_dir);
+         };
+-        settings.set<Settings::PathConfigDir>(fill_home_path(settings.get<Settings::PathConfigDir>()));
+-        settings.set<Settings::PathDataDir>(fill_home_path(settings.get<Settings::PathDataDir>()));
+-        settings.set<Settings::PathCacheDir>(fill_home_path(settings.get<Settings::PathCacheDir>()));
++        // Honor the XDG base directories; per the XDG Base Directory spec, relative paths must be ignored
++        auto xdg_path = [&](const char* env_var, std::string default_path) {
++            auto xdg_home = getenv(env_var);
++            if (xdg_home && *xdg_home == '/') {
++                return std::string { xdg_home } + "/mikage";
++            }
++            return fill_home_path(std::move(default_path));
++        };
++        settings.set<Settings::PathConfigDir>(xdg_path("XDG_CONFIG_HOME", settings.get<Settings::PathConfigDir>()));
++        settings.set<Settings::PathDataDir>(xdg_path("XDG_DATA_HOME", settings.get<Settings::PathDataDir>()));
++        settings.set<Settings::PathCacheDir>(xdg_path("XDG_CACHE_HOME", settings.get<Settings::PathCacheDir>()));
+
+         settings.set<Settings::DumpFrames>(vm["dump_frames"].as<bool>());
+         settings.set<Settings::BootToHomeMenu>(vm["launch_menu"].as<bool>());
+@@ -232,7 +240,12 @@ int main(int argc, char* argv[]) {
+     });
+     auto frontend_logger = log_manager->RegisterLogger("FRONTEND");
+
+-    auto keydb = LoadKeyDatabase(*frontend_logger, "./aes_keys.txt");
++    // Prefer keys from the data directory, but keep supporting the working directory
++    auto keydb_path = std::filesystem::path { settings.get<Settings::PathDataDir>() } / "aes_keys.txt";
++    if (!std::filesystem::exists(keydb_path) && std::filesystem::exists("./aes_keys.txt")) {
++        keydb_path = "./aes_keys.txt";
++    }
++    auto keydb = LoadKeyDatabase(*frontend_logger, keydb_path);
+
+ if (bootstrap_nand) // Experimental system bootstrapper
+     try {

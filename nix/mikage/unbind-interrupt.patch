@@ -1,0 +1,81 @@
+Implement svcUnbindInterrupt (0x51).
+
+Only BindInterrupt was implemented, so the first UnbindInterrupt call aborted
+emulation with "Unknown SVC index 0x51". GSP calls it to unbind the PSC0
+interrupt (0x28) when an application exits.
+
+Also skip interrupt listeners whose event has been destroyed without being
+unbound, instead of dereferencing the expired weak_ptr.
+
+diff --git a/source/os.hpp b/source/os.hpp
+--- a/source/os.hpp
++++ b/source/os.hpp
+@@ -1814,6 +1814,7 @@
+     SVCFuture<PromisedResult,PromisedWakeIndex> SVCReplyAndReceive(Thread& source, Handle* handle_values, uint32_t handle_count, Handle reply_target); // returns index into @p handles
+
+     SVCFuture<Result> SVCBindInterrupt(Thread& source, uint32_t interrupt_index, std::shared_ptr<Event> signal_event, int32_t priority, uint32_t is_manual_clear);
++    SVCFuture<Result> SVCUnbindInterrupt(Thread& source, uint32_t interrupt_index, std::shared_ptr<Event> signal_event);
+
+     /**
+      * @param start Range start adress (must be mapped in the source process)
+diff --git a/source/os.cpp b/source/os.cpp
+--- a/source/os.cpp
++++ b/source/os.cpp
+@@ -3899,6 +3899,30 @@
+     Reschedule(source.GetPointer());
+     return MakeFuture(RESULT_OK);
+ }
++
++SVCFuture<OS::Result> OS::SVCUnbindInterrupt(Thread& source, uint32_t interrupt_index, std::shared_ptr<Event> signal_event) {
++    source.GetLogger()->info("{}SVCUnbindInterrupt: Unbinding interrupt {:#x} from {}",
++                             ThreadPrinter{source}, interrupt_index, ObjectPrinter{signal_event});
++
++    if (interrupt_index >= bound_interrupts.size()) {
++        throw std::runtime_error(fmt::format("SVCUnbindInterrupt: Invalid interrupt index {:#x}", interrupt_index));
++    }
++
++    auto& listeners = bound_interrupts[interrupt_index];
++    auto it = std::find_if(listeners.begin(), listeners.end(), [&](const std::weak_ptr<Event>& listener) {
++        return listener.lock() == signal_event;
++    });
++    if (it == listeners.end()) {
++        // TODO: Return the kernel's error code for interrupts that are not bound to this event
++        source.GetLogger()->warn("{}SVCUnbindInterrupt: Interrupt {:#x} is not bound to {}",
++                                 ThreadPrinter{source}, interrupt_index, ObjectPrinter{signal_event});
++    } else {
++        listeners.erase(it);
++    }
++
++    Reschedule(source.GetPointer());
++    return MakeFuture(RESULT_OK);
++}
+
+ auto OS::SVCInvalidateProcessDataCache(Thread& source, Handle process_handle, uint32_t start, uint32_t num_bytes)
+     -> SVCFuture<Result> {
+@@ -5119,6 +5143,15 @@
+         auto observer = source.GetProcessHandleTable().FindObject<Event>(observer_handle);
+         return EncodeFuture(SVCBindInterrupt(source, interrupt_index, observer, priority, is_manual_clear));
+     }
++
++    case 0x51: // UnbindInterrupt
++    {
++        uint32_t interrupt_index = input_regs.reg[0];
++        Handle observer_handle{input_regs.reg[1]};
++
++        auto observer = source.GetProcessHandleTable().FindObject<Event>(observer_handle);
++        return EncodeFuture(SVCUnbindInterrupt(source, interrupt_index, observer));
++    }
+
+     case 0x52: // InvalidateProcessDataCache
+     {
+@@ -5386,6 +5419,10 @@
+
+     for (auto observer : bound_interrupts[index]) {
+         auto locked_observer = observer.lock();
++        if (!locked_observer) {
++            // The event was destroyed without being unbound first
++            continue;
++        }
+         locked_observer->SignalEvent();
+         OnResourceReady(*locked_observer);
+     }

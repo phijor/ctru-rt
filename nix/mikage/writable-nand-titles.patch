@@ -1,0 +1,27 @@
+Copy the bundled NAND titles without preserving their permissions.
+
+std::filesystem::copy() creates directories with the permissions of their
+source. When the immutable data directory is read-only (e.g. in the Nix store),
+this creates read-only directories that the titles then cannot be copied into,
+failing `--bootstrap_nand`.
+
+--- a/source/gui-sdl/main.cpp
++++ b/source/gui-sdl/main.cpp
+@@ -307,8 +307,15 @@
+         }
+
+         // Copy substitute titles
+-        std::filesystem::copy(  settings.get<Settings::PathImmutableDataDir>() + "/nand/title", content_dir,
+-                                std::filesystem::copy_options::skip_existing | std::filesystem::copy_options::recursive);
++        const std::filesystem::path substitute_titles = settings.get<Settings::PathImmutableDataDir>() + "/nand/title";
++        for (auto& entry : std::filesystem::recursive_directory_iterator(substitute_titles)) {
++            auto target = content_dir / std::filesystem::relative(entry.path(), substitute_titles);
++            if (entry.is_directory()) {
++                std::filesystem::create_directories(target);
++            } else if (std::filesystem::copy_file(entry.path(), target, std::filesystem::copy_options::skip_existing)) {
++                std::filesystem::permissions(target, std::filesystem::perms::owner_write, std::filesystem::perm_options::add);
++            }
++        }
+
+         std::filesystem::create_directories(content_dir / "ro/sys");
+         std::filesystem::create_directories(content_dir / "rw/sys");

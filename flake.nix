@@ -28,16 +28,25 @@
           inputs',
           pkgs,
           system,
+          lib,
           ...
         }:
         {
+          # Mikage's repository declares no license, so its derivation is marked unfree
+          nixpkgs.config.allowUnfreePredicate = pkg: builtins.elem (lib.getName pkg) [ "mikage" ];
+
+          packages = lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+            mikage = pkgs.callPackage ./nix/mikage { };
+          };
+
           devShells.default = pkgs.mkShell {
             inputsFrom = [ self'.devShells.rust ];
             packages = [
               pkgs.azahar
               pkgs.rustfmt
               pkgs.rust-analyzer
-            ];
+            ]
+            ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [ self'.packages.mikage ];
           };
         };
     };

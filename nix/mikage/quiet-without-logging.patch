@@ -1,0 +1,74 @@
+Keep the console quiet unless --enable_logging is passed.
+
+--enable_logging only switches spdlog between a null sink and stdout, but most
+debug output (memory manager chunks, "Firing interrupt", Vulkan resource
+tracking, ...) is written directly via std::cout/fmt::print and printed
+regardless. Without --enable_logging:
+
+* send stdout to /dev/null, which catches all of these at once,
+* still report frontend errors (e.g. emulation exceptions) on stderr, which
+  would otherwise vanish in the null sink,
+* drop the two per-frame stderr prints ("Discarding frame", "OS scheduler
+  signalling interrupts").
+
+Everything else written to stderr (assertion failures, DSP diagnostics) is kept.
+
+diff --git a/source/gui-sdl/main.cpp b/source/gui-sdl/main.cpp
+--- a/source/gui-sdl/main.cpp
++++ b/source/gui-sdl/main.cpp
+@@ -34,6 +34,7 @@
+
+ #include <chrono>
+ #include <codecvt>
++#include <cstdio>
+ #include <fstream>
+ #include <iomanip>
+ #include <iostream>
+@@ -233,6 +234,11 @@
+         spdlog::sink_ptr logging_sink;
+         if (!enable_logging) {
+             logging_sink = std::make_shared<spdlog::sinks::null_sink_mt>();
++            // Most debug output bypasses spdlog (std::cout, fmt::print), so discard
++            // stdout as a whole. stderr stays connected for errors.
++            if (!std::freopen("/dev/null", "w", stdout)) {
++                std::cerr << "Failed to redirect stdout to /dev/null" << std::endl;
++            }
+         } else {
+             logging_sink = std::make_shared<spdlog::sinks::stdout_color_sink_mt>();
+         }
+@@ -239,6 +245,11 @@
+         return std::make_unique<LogManager>(logging_sink);
+     });
+     auto frontend_logger = log_manager->RegisterLogger("FRONTEND");
++    if (!enable_logging) {
++        // Report emulation errors even when logging is disabled
++        frontend_logger->sinks() = { std::make_shared<spdlog::sinks::stderr_color_sink_mt>() };
++        frontend_logger->set_level(spdlog::level::err);
++    }
+
+     // Prefer keys from the data directory, but keep supporting the working directory
+     auto keydb_path = std::filesystem::path { settings.get<Settings::PathDataDir>() } / "aes_keys.txt";
+diff --git a/source/display.cpp b/source/display.cpp
+--- a/source/display.cpp
++++ b/source/display.cpp
+@@ -348,7 +348,6 @@
+             Frame* frame = *frame_it;
+             // Drop outdated frames if newer ones are queued already
+             if (frame->timestamp < timestamp && ready.size() > 1) {
+-                fprintf(stderr, "Discarding frame %lu\n", (**frame_it).timestamp);
+                 frame_it = ready.erase(frame_it);
+                 retired_frames[Meta::to_underlying(stream_id)].push(frame);
+                 continue;
+diff --git a/source/os.cpp b/source/os.cpp
+--- a/source/os.cpp
++++ b/source/os.cpp
+@@ -5778,9 +5778,6 @@
+
+     if (std::chrono::duration_cast<vblanks_per_sec>(system_tick).count() !=
+         std::chrono::duration_cast<vblanks_per_sec>(system_tick_old).count()) {
+-        std::cerr << "OS scheduler signalling interrupts: " << std::chrono::duration_cast<vblanks_per_sec>(system_tick).count() << " vs " <<
+-                  std::chrono::duration_cast<vblanks_per_sec>(system_tick_old).count() << " vblanks" << std::endl;
+-        std::cerr << "OS scheduler signalling interrupts" << std::endl;
+         // 0x28 and 0x2a together trigger PSC0
+         // 0x29 and 0x2a together trigger PSC1
+         // 0x2b and 0x2a together trigger VBlank1
