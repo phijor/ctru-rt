@@ -4,15 +4,18 @@
 
 use core::{fmt, mem::ManuallyDrop};
 
-use super::Hid;
+use super::{Hid, shared_memory::PAD_SAMPLES};
 use crate::result::Result;
 
-/// The physical buttons (A, B, X, Y, UP, DOWN, ...).
+/// The physical buttons (`A`, `B`, `X`, `Y`, `UP`, `DOWN`, ...).
 ///
 /// Each call to [`read`](KeyPad::read) returns not just the set of currently held keys, but rather
 /// a [`KeyState`] which also contains the keys that have changed since the last call.
 pub struct KeyPad<'hid> {
     hid: &'hid Hid,
+    /// Index of the last pad sample consumed by [`read`](KeyPad::read).
+    index: usize,
+    /// Keys held in that sample.
     held: Keys,
 }
 
@@ -20,27 +23,61 @@ impl<'hid> KeyPad<'hid> {
     pub(super) fn new(hid: &'hid Hid) -> Self {
         // Keys held at construction count as already held, so they are not reported as
         // [`pressed`](KeyState::pressed) by the first read.
-        let held = Self::read_held(hid);
-        Self { hid, held }
+        let index = hid.sharedmem.pad_index();
+        let held = Keys(hid.sharedmem.pad_sample(index).held());
+        Self { hid, index, held }
     }
 }
 
 impl KeyPad<'_> {
-    fn read_held(hid: &Hid) -> Keys {
-        Keys(hid.sharedmem.pad().held())
+    /// Read the currently held keys, and which keys changed since the last call.
+    ///
+    /// HID samples the keys several times per frame and keeps the last 8 samples.
+    /// This method aggregates the changes from all samples taken since its last call.
+    ///
+    /// The keys reported in [`pressed`](KeyState::pressed) and [`released`](KeyState::released) are
+    /// the _union_ of all keys pressed (released) in the samples since the last call.
+    /// This means that a key that went down and then up again is reported in both, even though it
+    /// is not contained in [`held`](KeyState::held).
+    pub fn read(&mut self) -> KeyState {
+        let sharedmem = &self.hid.sharedmem;
+        let current = sharedmem.pad_index();
+
+        let (mut pressed, mut released) = self.aggregate_changes(current);
+
+        let held = sharedmem.pad_sample(current).held();
+        let previous = self.held.0;
+
+        // If more than 8 samples were taken since the last call, the ring buffer has wrapped
+        // and the oldest changes are lost. Comparing against the keys held at the last call
+        // still catches the net change of each key.
+        pressed |= held & !previous;
+        released |= previous & !held;
+
+        self.index = current;
+        self.held = Keys(held);
+
+        KeyState {
+            held: Keys(held),
+            pressed: Keys(pressed),
+            released: Keys(released),
+        }
     }
 
-    /// Read the currently held keys, and which keys changed since the last call.
-    pub fn read(&mut self) -> KeyState {
-        // The sysmodule's own pressed/released fields are relative to its previous sample,
-        // not to our previous read, so diff against the state we saw last.
-        let held = Self::read_held(self.hid);
-        let previous = core::mem::replace(&mut self.held, held);
-        KeyState {
-            held,
-            pressed: Keys(held.0 & !previous.0),
-            released: Keys(previous.0 & !held.0),
+    /// The pressed/released fields of pad samples are relative to the preceding sample.
+    /// This reports the union of all changes since the sample we consumed last by ORing the fields
+    /// together.
+    fn aggregate_changes(&mut self, current: usize) -> (u32, u32) {
+        let mut pressed = 0;
+        let mut released = 0;
+        let mut index = self.index;
+        while index != current {
+            index = (index + 1) % PAD_SAMPLES;
+            let sample = self.hid.sharedmem.pad_sample(index);
+            pressed |= sample.pressed();
+            released |= sample.released();
         }
+        (pressed, released)
     }
 }
 
@@ -49,9 +86,9 @@ impl KeyPad<'_> {
 pub struct KeyState {
     /// Keys that are currently down.
     pub held: Keys,
-    /// Keys that went down since the last read.
+    /// Keys that went down at least once since the last read.
     pub pressed: Keys,
-    /// Keys that went up since the last read.
+    /// Keys that went up at least once since the last read.
     pub released: Keys,
 }
 

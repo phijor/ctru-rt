@@ -12,7 +12,9 @@ use crate::{
 };
 
 use core::mem::ManuallyDrop;
-use core::sync::atomic::Ordering::Relaxed;
+use core::sync::atomic::Ordering::{Acquire, Relaxed};
+
+pub(super) use raw::PAD_SAMPLES;
 
 #[derive(Debug)]
 pub(super) struct SharedMemory {
@@ -38,27 +40,40 @@ impl SharedMemory {
         self.sharedmem.as_ptr().cast()
     }
 
-    pub fn pad(&self) -> &raw::PadEntry {
-        let pad = unsafe { &(*self.raw_ptr()).pad };
-        let idx: u32 = pad.header.current_entry.load(Relaxed);
-        &pad.entries[(idx & 0b111) as usize]
+    fn raw_pad(&self) -> &raw::Pad {
+        unsafe { &(*self.raw_ptr()).pad }
+    }
+
+    /// Index of the pad sample that HID updated last.
+    pub fn pad_index(&self) -> usize {
+        // Acquire: samples up to this index must be visible once we observe it.
+        let idx: u32 = self.raw_pad().header.current_sample.load(Acquire);
+        idx as usize % raw::PAD_SAMPLES
+    }
+
+    pub fn pad_sample(&self, index: usize) -> &raw::PadSample {
+        &self.raw_pad().samples[index % raw::PAD_SAMPLES]
+    }
+
+    pub fn pad(&self) -> &raw::PadSample {
+        self.pad_sample(self.pad_index())
     }
 
     pub fn touch(&self) -> &raw::TouchEntry {
         let touch = unsafe { &(*self.raw_ptr()).touch };
-        let idx: u32 = touch.header.current_entry.load(Relaxed);
+        let idx: u32 = touch.header.current_sample.load(Relaxed);
         &touch.entries[(idx & 0b111) as usize]
     }
 
     pub fn accel(&self) -> &raw::AccelEntry {
         let accel = unsafe { &(*self.raw_ptr()).accel };
-        let idx: u32 = accel.header.current_entry.load(Relaxed);
+        let idx: u32 = accel.header.current_sample.load(Relaxed);
         &accel.entries[(idx & 0b111) as usize]
     }
 
     pub fn gyro(&self) -> &raw::GyroEntry {
         let gyro = unsafe { &(*self.raw_ptr()).gyro };
-        let idx: u32 = gyro.header.current_entry.load(Relaxed);
+        let idx: u32 = gyro.header.current_sample.load(Relaxed);
         &gyro.entries[(idx & 0b11111) as usize]
     }
 }
@@ -73,6 +88,9 @@ impl Drop for SharedMemory {
 
 mod raw {
     use core::sync::atomic::{AtomicI16, AtomicU16, AtomicU32, Ordering::Relaxed};
+
+    /// Length of the pad ring buffer.
+    pub const PAD_SAMPLES: usize = 8;
 
     mod opaque {
         use core::{cell::UnsafeCell, mem::MaybeUninit};
@@ -149,7 +167,7 @@ mod raw {
         pub struct Header[0x18] {
             _current_update @ 0x00: Opaque<u64>,
             _previous_update @ 0x08: Opaque<u64>,
-            pub current_entry @ 0x10: AtomicU32,
+            pub current_sample @ 0x10: AtomicU32,
             _padding: Padding<4>,
         }
     }
@@ -168,10 +186,10 @@ mod raw {
             pub _raw_pad @ 0x1c: AtomicU32,
             pub circle_pad @ 0x20: AtomicU32,
             _padding: Padding<4>,
-            pub entries @ 0x28: [PadEntry; 8],
+            pub samples @ 0x28: [PadSample; PAD_SAMPLES],
         }
 
-        pub struct PadEntry[0x10] {
+        pub struct PadSample[0x10] {
             held @ 0x0: AtomicU32,
             pressed @ 0x4: AtomicU32,
             released @ 0x8: AtomicU32,
@@ -188,7 +206,7 @@ mod raw {
         };
     }
 
-    impl PadEntry {
+    impl PadSample {
         load![held: u32, pressed: u32, released: u32];
 
         pub fn circle_pad(&self) -> (i16, i16) {

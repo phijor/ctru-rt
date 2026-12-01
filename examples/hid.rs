@@ -21,10 +21,27 @@ fn run() -> Result<()> {
 
     let hid = Hid::init(&srv)?;
 
-    info!("Press START to exit");
+    // Slower than a frame, but well within the ~8 samples HID keeps, so short taps between two
+    // reads still show up in both `pressed` and `released`.
+    const POLL_INTERVAL: Duration = Duration::from_millis(30);
+
+    info!("Press keys to log changes, press START to exit");
     let mut keypad = hid.keypad();
-    while !keypad.read().pressed.start() {
-        svc::sleep_thread(Duration::from_nanos(16_666_667));
+    loop {
+        let state = keypad.read();
+
+        if !state.pressed.is_empty() || !state.released.is_empty() {
+            info!(
+                "held: {:?}, pressed: {:?}, released: {:?}",
+                state.held, state.pressed, state.released
+            );
+        }
+
+        if state.pressed.start() {
+            break;
+        }
+
+        svc::sleep_thread(POLL_INTERVAL);
     }
 
     info!("Exiting...");
