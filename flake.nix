@@ -43,6 +43,8 @@
             inputsFrom = [ self'.devShells.rust ];
             packages = [
               pkgs.azahar
+              # Unpack system titles (e.g. sysmodules from the Mikage NAND) for disassembly
+              pkgs.ctrtool
               pkgs.rustfmt
               pkgs.rust-analyzer
             ]
