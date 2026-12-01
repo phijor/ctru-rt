@@ -195,9 +195,6 @@ impl<T: AsHandle> AsHandle for &mut T {
 pub struct SystemTick(u64);
 
 impl SystemTick {
-    const SYSCLOCK_SOC_HZ: u64 = 16_756_991;
-    const TICK_HZ: u64 = Self::SYSCLOCK_SOC_HZ * 16;
-
     pub fn new(ticks: u64) -> Self {
         Self(ticks)
     }
@@ -213,35 +210,69 @@ impl SystemTick {
     /// The ticks elapsed between `earlier` and `later`.
     ///
     /// Returns zero if `earlier > later`.
-    pub const fn between(earlier: Self, later: Self) -> Self {
-        Self(later.0.saturating_sub(earlier.0))
+    pub const fn between(earlier: Self, later: Self) -> SystemDuration {
+        SystemDuration(later.0.saturating_sub(earlier.0))
     }
 
-    /// The number of ticks from [`Self::now()`] until `later`.
+    /// The duration from `earlier` until [`Self::now()`], in ticks.
+    ///
+    /// Returns zero if `earlier` is in the future.
+    pub fn since(earlier: Self) -> SystemDuration {
+        Self::between(earlier, Self::now())
+    }
+
+    /// The duration from system boot to this instant.
+    pub fn since_boot(self) -> SystemDuration {
+        SystemDuration(self.0)
+    }
+
+    /// The duration from [`Self::now()`] until `later`, in ticks.
     ///
     /// Returns zero if `later` is in the past.
-    pub fn until(later: Self) -> Self {
+    pub fn until(later: Self) -> SystemDuration {
         Self::between(Self::now(), later)
     }
+}
 
-    /// The number of nanoseconds spanned by this tick count.
-    ///
-    /// Saturates at `u64::MAX` (~584 years).
-    pub const fn as_nanoseconds(&self) -> u64 {
+/// A duration, measured in system ticks.
+///
+/// Saturates at `u64::MAX` ticks (~584 years).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SystemDuration(u64);
+
+impl SystemDuration {
+    const SYSCLOCK_SOC_HZ: u64 = 16_756_991;
+    const TICK_HZ: u64 = Self::SYSCLOCK_SOC_HZ * 16;
+
+    /// Create a duration from a number of seconds.
+    pub const fn from_secs(seconds: u64) -> Self {
+        Self(seconds.saturating_mul(Self::TICK_HZ))
+    }
+
+    /// The number of ticks spanned by this duration.
+    pub const fn count(&self) -> u64 {
+        self.0
+    }
+
+    /// Convert the tick count to a number of seconds and sub-second nanoseconds.
+    const fn as_secs_and_nanos(&self) -> (u64, u64) {
         let count = self.count();
         let secs = count / Self::TICK_HZ;
         let frac = count % Self::TICK_HZ;
         // `frac < TICK_HZ`, so `frac * 1_000_000_000` fits in a `u64`.
         let subsec_nanos = (frac * 1_000_000_000) / Self::TICK_HZ;
-        secs.saturating_mul(1_000_000_000)
-            .saturating_add(subsec_nanos)
+        (secs, subsec_nanos)
     }
 
+    /// The number of nanoseconds spanned by this duration.
+    pub const fn as_nanoseconds(&self) -> u64 {
+        let (secs, nanos) = self.as_secs_and_nanos();
+        secs.saturating_mul(1_000_000_000).saturating_add(nanos)
+    }
+
+    /// Convert to a [`core::time::Duration`].
     pub const fn to_duration(&self) -> Duration {
-        let count = self.count();
-        let secs = count / Self::TICK_HZ;
-        let frac = count % Self::TICK_HZ;
-        let nanos = (frac * 1_000_000_000) / Self::TICK_HZ;
+        let (secs, nanos) = self.as_secs_and_nanos();
         Duration::new(secs, nanos as u32)
     }
 }

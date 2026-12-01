@@ -61,7 +61,7 @@ struct TimestampGenerator {
 
 impl sntpc::NtpTimestampGenerator for TimestampGenerator {
     fn init(&mut self) {
-        self.time_since_boot = SystemTick::now().to_duration();
+        self.time_since_boot = SystemTick::now().since_boot().to_duration();
     }
 
     fn timestamp_sec(&self) -> u64 {

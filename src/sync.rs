@@ -272,7 +272,7 @@ unsafe impl RawMutexTimed for OsMutex {
     }
 
     fn try_lock_until(&self, deadline: Self::Instant) -> bool {
-        self.try_lock_for(Timeout::from_system_tick(SystemTick::until(deadline)))
+        self.try_lock_for(Timeout::from_system_duration(SystemTick::until(deadline)))
     }
 }
 
