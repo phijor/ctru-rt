@@ -59,22 +59,22 @@ impl SharedMemory {
         self.pad_sample(self.pad_index())
     }
 
-    pub fn touch(&self) -> &raw::TouchEntry {
+    pub fn touch(&self) -> &raw::TouchSample {
         let touch = unsafe { &(*self.raw_ptr()).touch };
         let idx: u32 = touch.header.current_sample.load(Relaxed);
-        &touch.entries[(idx & 0b111) as usize]
+        &touch.samples[(idx & 0b111) as usize]
     }
 
-    pub fn accel(&self) -> &raw::AccelEntry {
+    pub fn accel(&self) -> &raw::AccelSample {
         let accel = unsafe { &(*self.raw_ptr()).accel };
         let idx: u32 = accel.header.current_sample.load(Relaxed);
-        &accel.entries[(idx & 0b111) as usize]
+        &accel.samples[(idx & 0b111) as usize]
     }
 
-    pub fn gyro(&self) -> &raw::GyroEntry {
+    pub fn gyro(&self) -> &raw::GyroSample {
         let gyro = unsafe { &(*self.raw_ptr()).gyro };
         let idx: u32 = gyro.header.current_sample.load(Relaxed);
-        &gyro.entries[(idx & 0b11111) as usize]
+        &gyro.samples[(idx & 0b11111) as usize]
     }
 }
 
@@ -221,17 +221,17 @@ mod raw {
             pub header @ 0x00: Header,
             pub _raw_touch @ 0x18: Opaque<u32>,
             _padding: Padding<4>,
-            pub entries @ 0x20: [TouchEntry; 8],
+            pub samples @ 0x20: [TouchSample; 8],
         }
 
-        pub struct TouchEntry[0x8] {
+        pub struct TouchSample[0x8] {
             pub x @ 0x0: AtomicU16,
             pub y @ 0x2: AtomicU16,
             pub is_active @ 0x4: AtomicU32,
         }
     }
 
-    impl TouchEntry {
+    impl TouchSample {
         load![x: u16, y: u16];
 
         pub fn is_active(&self) -> bool {
@@ -244,38 +244,38 @@ mod raw {
             pub header @ 0x00: Header,
             _raw_accel @ 0x18: Opaque<[u16; 3]>,
             _padding: Padding<2>,
-            pub entries @ 0x20: [AccelEntry; 8],
+            pub samples @ 0x20: [AccelSample; 8],
         }
 
-        pub struct AccelEntry[0x6] {
+        pub struct AccelSample[0x6] {
             x @ 0x0: AtomicI16,
             y @ 0x2: AtomicI16,
             z @ 0x4: AtomicI16,
         }
     }
 
-    impl AccelEntry {
+    impl AccelSample {
         load![x: i16, y: i16, z: i16];
     }
 
     layout! {
         pub struct Gyro[0xe0] {
             pub header @ 0x00: Header,
-            /// Raw sample, ordered (x, y, z), unlike the entries below.
+            /// Raw values, ordered (x, y, z), unlike the samples below.
             _raw_gyro @ 0x18: Opaque<[i16; 3]>,
             _padding: Padding<2>,
-            pub entries @ 0x20: [GyroEntry; 32],
+            pub samples @ 0x20: [GyroSample; 32],
         }
 
-        /// Angular rate; note that the entries store yaw (z) before pitch (y).
-        pub struct GyroEntry[0x6] {
+        /// Angular rate; note that the samples store yaw (z) before pitch (y).
+        pub struct GyroSample[0x6] {
             x @ 0x0: AtomicI16,
             z @ 0x2: AtomicI16,
             y @ 0x4: AtomicI16,
         }
     }
 
-    impl GyroEntry {
+    impl GyroSample {
         load![x: i16, y: i16, z: i16];
     }
 }
