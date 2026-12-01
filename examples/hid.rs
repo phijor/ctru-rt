@@ -5,59 +5,98 @@
 #![no_std]
 #![no_main]
 
-use core::{panic::PanicInfo, time::Duration};
+extern crate alloc;
 
-use ctru_rt::{entry, ports::srv::Srv, result::Result, services::hid::Hid, svc};
-use log::{error, info};
+use core::panic::PanicInfo;
+
+use ctru_rt::{
+    entry,
+    graphics::Graphics,
+    os::{SystemDuration, SystemTick},
+    ports::srv::Srv,
+    result::Result,
+    services::{
+        apt::AptLock,
+        gsp::gpu::{Gpu, Screen},
+        hid::Hid,
+    },
+    svc,
+};
+use log::{LevelFilter, error, info};
 
 #[panic_handler]
 fn panic_handler(info: &PanicInfo) -> ! {
-    ctru_rt::panic::user_break(info)
+    ctru_rt::panic::exit_process(info)
 }
 
 fn run() -> Result<()> {
+    let console = ctru_console::init_log(Screen::Top, LevelFilter::Trace)
+        .expect("Failed to initialize console logger");
+
     let srv = Srv::init()?;
-    info!("Initialized `srv`: {:#0x?}", srv);
-
+    let mut gpu = Gpu::init(&srv)?;
+    let mut gfx = Graphics::init_default(&mut gpu)?;
     let hid = Hid::init(&srv)?;
+    let apt = AptLock::init(srv)?;
 
-    // Slower than a frame, but well within the ~8 samples HID keeps, so short taps between two
-    // reads still show up in both `pressed` and `released`.
-    const POLL_INTERVAL: Duration = Duration::from_millis(30);
+    gfx.clear_screen(Screen::Top);
+    gfx.clear_screen(Screen::Bottom);
 
-    info!("Press keys to log changes, press START to exit");
+    info!("Press keys to log changes, hold START for 2s to exit");
+
+    // One read per frame: the ~8 samples HID keeps outlast a frame, so taps shorter than a frame
+    // still show up in both `pressed` and `released`.
     let mut keypad = hid.keypad();
-    loop {
-        let state = keypad.read();
 
-        if !state.pressed.is_empty() || !state.released.is_empty() {
+    #[derive(PartialEq, Eq)]
+    enum AppState {
+        Running,
+        StartPressed(SystemTick),
+        Exiting,
+    }
+    use AppState::*;
+
+    let mut state = Running;
+    while state != Exiting {
+        let keys = keypad.read();
+
+        if !keys.pressed.is_empty() || !keys.released.is_empty() {
             info!(
                 "held: {:?}, pressed: {:?}, released: {:?}",
-                state.held, state.pressed, state.released
+                keys.held, keys.pressed, keys.released
             );
         }
 
-        if state.pressed.start() {
-            break;
+        if keys.released.start() {
+            state = Running;
         }
 
-        svc::sleep_thread(POLL_INTERVAL);
+        if keys.pressed.start() {
+            state = StartPressed(SystemTick::now());
+        }
+
+        if keys.held.start()
+            && let StartPressed(earlier) = state
+            && SystemTick::since(earlier) >= SystemDuration::from_secs(2)
+        {
+            info!("Exiting...");
+            state = Exiting;
+        }
+
+        console.with_console(|console| console.render(&mut gfx));
+
+        gfx.swap_buffers()?;
+        gfx.wait_vblank0()?;
     }
 
-    info!("Exiting...");
-
-    Ok(())
+    apt.exit()
 }
 
 #[entry]
-fn main() {
-    let _ = ctru_rt::debug::init_log();
-
-    match run() {
-        Ok(_) => {}
-        Err(e) => {
-            error!("Failed to run: {:?}", e);
-            svc::exit_process()
-        }
+fn main() -> ! {
+    if let Err(e) = run() {
+        error!("Failed to run: {:?}", e);
     }
+
+    svc::sleep_thread_forever()
 }
