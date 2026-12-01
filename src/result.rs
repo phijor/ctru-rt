@@ -198,6 +198,29 @@ macro_rules! result_value_dbg_fmt {
 result_value_dbg_fmt!(ResultCode);
 result_value_dbg_fmt!(ErrorCode);
 
+impl fmt::Display for ErrorCode {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let (level, summary, module, description) = (
+            self.level(),
+            self.summary(),
+            self.module(),
+            self.description(),
+        );
+        let level: &dyn fmt::Debug = result_value_dbg_fmt!(@ match level);
+        let summary: &dyn fmt::Debug = result_value_dbg_fmt!(@ match summary);
+        let module: &dyn fmt::Debug = result_value_dbg_fmt!(@ match module);
+        let description: &dyn fmt::Debug = result_value_dbg_fmt!(@ match description);
+
+        write!(
+            f,
+            "0x{:08X} (level: {level:?}, summary: {summary:?}, module: {module:?}, description: {description:?})",
+            self.value()
+        )
+    }
+}
+
+impl core::error::Error for ErrorCode {}
+
 #[derive(Debug, Copy, Clone, PartialEq, Eq, IntoPrimitive, TryFromPrimitive)]
 #[num_enum(error_type(name = u32, constructor = u32::from))]
 #[repr(u32)]
