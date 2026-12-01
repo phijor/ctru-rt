@@ -164,11 +164,21 @@ impl<T> JoinHandle<T>
 where
     T: Send + 'static,
 {
-    pub fn join(self) -> Result<Option<T>> {
-        let Self { handle, memory } = self;
-        svc::wait_synchronization(handle.as_handle(), Timeout::infinite())?;
+    fn wait_for_exit(&self, timeout: Timeout) -> Result<()> {
+        svc::wait_synchronization(self.handle.as_handle(), timeout)
+    }
 
-        // SAFETY: The thread using this memory exited.
+    pub fn join(self) -> Result<Option<T>> {
+        self.join_with_timeout(Timeout::infinite())
+    }
+
+    pub fn join_with_timeout(self, timeout: Timeout) -> Result<Option<T>> {
+        self.wait_for_exit(timeout)?;
+
+        let Self { handle, memory } = self;
+        drop(handle);
+
+        // SAFETY: `wait_for_exit` succeeded, which means that the thread using this memory exited.
         // We own the only pointer to the location of the return value.
         // If the thread did not set a return value (because it panicked, for example), then this will be None.
         let return_value = unsafe { (*memory.return_value.0).read() };
@@ -181,7 +191,7 @@ where
     }
 
     pub fn is_running(&self) -> bool {
-        svc::wait_synchronization(self.handle.as_handle(), Timeout::none()).is_err()
+        self.wait_for_exit(Timeout::none()).is_err()
     }
 }
 
