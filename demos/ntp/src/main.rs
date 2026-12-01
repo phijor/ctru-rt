@@ -26,7 +26,7 @@ use ctru_rt::{
     services::{
         apt::AptLock,
         gsp::gpu::{Gpu, Screen},
-        hid::{Hid, KeyPad},
+        hid::Hid,
         soc::Soc,
     },
 };
@@ -68,21 +68,21 @@ impl App {
     fn run(&mut self) -> Result<()> {
         let mut gfx = Graphics::init_default(&mut self.gpu)?;
 
-        let mut keys = KeyPad::default();
+        let mut keypad = self.hid.keypad();
         let mut done = false;
 
         let mut ntp: Option<Ntp<'_>> = None;
 
         info!("Press A to get the time, press START to exit.");
         while !done {
-            let down = keys.read(&self.hid).down;
+            let pressed = keypad.read().pressed;
 
-            if down.start() {
+            if pressed.start() {
                 done = true;
                 info!("Exiting...");
             }
 
-            if down.a() {
+            if pressed.a() {
                 match ntp.get_or_try_insert_with(|| Ntp::init(&self.soc)) {
                     Err(err) => error!("Failed to initialize time lookup: {err}"),
                     Ok(ntp) => {

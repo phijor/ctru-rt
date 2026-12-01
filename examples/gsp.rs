@@ -14,7 +14,7 @@ use ctru_rt::{
     result::Result,
     services::{
         gsp::gpu::{Gpu, Screen},
-        hid::{Hid, KeyPad},
+        hid::Hid,
     },
     svc,
 };
@@ -45,8 +45,8 @@ fn run() -> Result<()> {
     let mut color: u8 = 0;
     let mut rng = 0x1234_5678u32;
     info!("Press START to exit");
-    let mut keys = KeyPad::default();
-    while !keys.read(&hid).down.start() {
+    let mut keypad = hid.keypad();
+    while !keypad.read().pressed.start() {
         // Draw into the off-screen buffer, publish it, then wait for the scanout to pick it
         // up.  `swap_buffers` flushes the data cache, so the GPU sees what we just wrote.
         gfx.fill_screen_rgb(Screen::Top, [color, color + 0x50, color + 0xa0]);

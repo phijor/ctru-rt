@@ -15,7 +15,7 @@ use ctru_console::ConsoleLog;
 use ctru_rt::graphics::Graphics;
 use ctru_rt::heap::PageBufferSize;
 use ctru_rt::services::gsp::gpu::Gpu;
-use ctru_rt::services::hid::{Hid, KeyPad};
+use ctru_rt::services::hid::Hid;
 use ctru_rt::services::soc::{TcpListener, TcpStream};
 use ctru_rt::thread;
 use log::{LevelFilter, error, info};
@@ -49,12 +49,12 @@ fn run(srv: &Srv, console: &ConsoleLog) -> Result<()> {
         })?
     };
 
-    let mut keys = KeyPad::default();
+    let mut keypad = hid.keypad();
     let mut done = false;
     while !done {
-        let down = keys.read(&hid).down;
+        let pressed = keypad.read().pressed;
 
-        if down.start() {
+        if pressed.start() {
             done = true;
             info!("Exiting...");
         }

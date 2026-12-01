@@ -19,7 +19,7 @@ use ctru_rt::{
     services::{
         apt::AptLock,
         gsp::gpu::{Gpu, Screen},
-        hid::{Hid, KeyPad},
+        hid::Hid,
     },
     svc::{self, sleep_thread},
 };
@@ -59,22 +59,22 @@ fn run() -> Result<()> {
     bottom.put_strln("xxxxx\rab");
     bottom.put_strln("äöü→ẞ");
 
-    let mut keys = KeyPad::default();
+    let mut keypad = hid.keypad();
     let mut done = false;
     let mut tick = 0usize;
     while !done {
-        let down = keys.read(&hid).down;
+        let pressed = keypad.read().pressed;
 
-        if down.start() {
+        if pressed.start() {
             done = true;
             info!("Exiting...");
         }
 
-        if down.a() {
+        if pressed.a() {
             let screaming = if (tick & 0b1) != 0 { 'A' } else { 'g' };
             bottom.put_char(screaming);
         }
-        if down.b() {
+        if pressed.b() {
             bottom.put_char('\n');
         }
 

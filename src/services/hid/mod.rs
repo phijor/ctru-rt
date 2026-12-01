@@ -2,15 +2,40 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+//! Read the state of human interface devices (HID).
+//!
+//! The HID service gives access to a number of input devices:
+//!
+//! 1. The physical buttons on the key pad ([`KeyPad`]), which reports the set of [`Keys`] held,
+//!    pressed and released since the last read ([`KeyState`]).
+//! 2. The circle pad ([`CirclePad`]) reports its x- and y-position as [`CirclePosition`].
+//! 3. The touchscreen ([`Touchscreen`]), which reports coordinates on touch ([`Touch`]).
+//! 4. The accelerometer ([`Accelerometer`]), which reports a 3D acceleration vector,
+//!    [`Acceleration`].
+//! 5. The gyroscope ([`Gyroscope`]), which reports the rate of angular velocity as
+//!    (roll, pitch, yaw) ([`AngularRate`]).
+//! 6. The debug pad, which reports events from an external gamepad-like device
+//!    _(Not implemented; this hardware is absent on retail devices.)_
+//!
+//! In order to use the accelerometer and gyroscope, these devices must be explicitly enabled.
+//! This is handled by [`Accelerometer`] and [`Gyroscope`]:
+//! they enable their respective device on construction, and disable it again on drop.
+//! The HID sysmodule reference-counts enable requests, so several of these may exist at once:
+//! the sensor is turned off only once all of them are dropped (or the HID session is closed).
+
 use crate::{ipc::IpcRequest, os::OwnedHandle, ports::srv::Srv, result::Result};
 
 use log::debug;
 
-use core::fmt;
-
+mod devices;
 mod shared_memory;
 
 use self::shared_memory::SharedMemory;
+
+pub use self::devices::{
+    Acceleration, Accelerometer, AngularRate, CirclePad, CirclePosition, Gyroscope, KeyPad,
+    KeyState, Keys, Touch, Touchscreen,
+};
 
 #[derive(Debug)]
 pub struct Hid {
@@ -62,202 +87,41 @@ impl Hid {
             .map(drop)
     }
 
-    /// Start sampling the accelerometer; until then, [`Hid::accel`] returns stale data.
-    pub fn enable_accelerometer(&self) -> Result<()> {
+    /// Start sampling the accelerometer; until then, [`Accelerometer::read`] returns stale data.
+    fn enable_accelerometer(&self) -> Result<()> {
         self.simple_command(0x11)
     }
 
-    pub fn disable_accelerometer(&self) -> Result<()> {
+    fn disable_accelerometer(&self) -> Result<()> {
         self.simple_command(0x12)
     }
 
-    /// Start sampling the gyroscope; until then, [`Hid::gyro`] returns stale data.
-    pub fn enable_gyroscope(&self) -> Result<()> {
+    /// Start sampling the gyroscope; until then, [`Gyroscope::read`] returns stale data.
+    fn enable_gyroscope(&self) -> Result<()> {
         self.simple_command(0x13)
     }
 
-    pub fn disable_gyroscope(&self) -> Result<()> {
+    fn disable_gyroscope(&self) -> Result<()> {
         self.simple_command(0x14)
     }
 
-    pub fn pad_state(&self) -> PadState {
-        let state = self.sharedmem.pad();
-
-        PadState {
-            held: KeyPad(state.held()),
-            pressed: KeyPad(state.pressed()),
-            released: KeyPad(state.released()),
-            circle_pad: CirclePad::from(state.circle_pad()),
-        }
+    pub fn keypad(&self) -> KeyPad<'_> {
+        KeyPad::new(self)
     }
 
-    pub fn touch(&self) -> Option<Touch> {
-        let touch = self.sharedmem.touch();
-        if touch.is_active() {
-            Some(Touch {
-                x: touch.x(),
-                y: touch.y(),
-            })
-        } else {
-            None
-        }
+    pub fn circle_pad(&self) -> CirclePad<'_> {
+        CirclePad::new(self)
     }
 
-    pub fn accel(&self) -> Accel {
-        let accel = self.sharedmem.accel();
-        Accel {
-            x: accel.x(),
-            y: accel.y(),
-            z: accel.z(),
-        }
+    pub fn touchscreen(&self) -> Touchscreen<'_> {
+        Touchscreen::new(self)
     }
 
-    pub fn gyro(&self) -> Gyro {
-        let gyro = self.sharedmem.gyro();
-        Gyro {
-            roll: gyro.x(),
-            pitch: gyro.y(),
-            yaw: gyro.z(),
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-pub struct KeyPad(u32);
-
-#[doc(hidden)]
-macro_rules! _keypad_key {
-    ($name: ident, $index: expr) => {
-        #[inline]
-        pub const fn $name(&self) -> bool {
-            self.0 & (1 << $index) != 0
-        }
-    };
-}
-
-#[allow(clippy::derivable_impls)]
-impl Default for KeyPad {
-    fn default() -> Self {
-        Self(0)
-    }
-}
-
-impl KeyPad {
-    pub const fn new(bits: u32) -> Self {
-        Self(bits)
+    pub fn accelerometer(&self) -> Result<Accelerometer<'_>> {
+        Accelerometer::init(self)
     }
 
-    pub const fn bits(&self) -> u32 {
-        self.0
+    pub fn gyroscope(&self) -> Result<Gyroscope<'_>> {
+        Gyroscope::init(self)
     }
-
-    pub const fn update(&mut self, new: Self) -> KeyPadChanged {
-        let down = Self::new(!self.0 & new.0);
-        let up = Self::new(self.0 & !new.0);
-
-        *self = new;
-        KeyPadChanged { down, up }
-    }
-
-    pub fn read(&mut self, hid: &Hid) -> KeyPadChanged {
-        self.update(hid.pad_state().held)
-    }
-
-    _keypad_key! {a, 0}
-    _keypad_key! {b, 1}
-    _keypad_key! {select, 2}
-    _keypad_key! {start, 3}
-    _keypad_key! {right, 4}
-    _keypad_key! {left, 5}
-    _keypad_key! {up, 6}
-    _keypad_key! {down, 7}
-    _keypad_key! {r, 8}
-    _keypad_key! {l, 9}
-    _keypad_key! {x, 10}
-    _keypad_key! {y, 11}
-    _keypad_key! {cpad_right, 28}
-    _keypad_key! {cpad_left, 29}
-    _keypad_key! {cpad_up, 30}
-    _keypad_key! {cpad_down, 31}
-}
-
-#[derive(Clone, Copy)]
-pub struct KeyPadChanged {
-    pub down: KeyPad,
-    pub up: KeyPad,
-}
-
-struct DebugLiteral(&'static str);
-
-impl fmt::Debug for DebugLiteral {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str(self.0)
-    }
-}
-
-impl fmt::Debug for KeyPad {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        let mut keys = f.debug_set();
-
-        let mut fmt_key = |name: &'static str, pressed: bool| {
-            if pressed {
-                keys.entry(&DebugLiteral(name));
-            }
-        };
-
-        fmt_key("A", self.a());
-        fmt_key("B", self.b());
-        fmt_key("SELECT", self.select());
-        fmt_key("START", self.start());
-        fmt_key("RIGHT", self.right());
-        fmt_key("LEFT", self.left());
-        fmt_key("UP", self.up());
-        fmt_key("DOWN", self.down());
-        fmt_key("R", self.r());
-        fmt_key("L", self.l());
-        fmt_key("X", self.x());
-        fmt_key("Y", self.y());
-        fmt_key("CPAD_RIGHT", self.cpad_right());
-        fmt_key("CPAD_LEFT", self.cpad_left());
-        fmt_key("CPAD_UP", self.cpad_up());
-        fmt_key("CPAD_DOWN", self.cpad_down());
-
-        keys.finish()
-    }
-}
-
-pub struct CirclePad {
-    x: i16,
-    y: i16,
-}
-
-impl From<(i16, i16)> for CirclePad {
-    fn from((x, y): (i16, i16)) -> Self {
-        Self { x, y }
-    }
-}
-
-pub struct PadState {
-    pub held: KeyPad,
-    pub pressed: KeyPad,
-    pub released: KeyPad,
-    pub circle_pad: CirclePad,
-}
-
-pub struct Touch {
-    pub x: u16,
-    pub y: u16,
-}
-
-pub struct Accel {
-    pub x: i16,
-    pub y: i16,
-    pub z: i16,
-}
-
-/// Angular rate as reported by the gyroscope, in raw sensor units.
-pub struct Gyro {
-    pub roll: i16,
-    pub pitch: i16,
-    pub yaw: i16,
 }
