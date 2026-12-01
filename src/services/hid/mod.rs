@@ -2,90 +2,15 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use crate::{
-    ipc::IpcRequest,
-    os::{
-        OwnedHandle, SystemTick,
-        mem::MemoryPermission,
-        sharedmem::{MappedBlock, SharedMemoryMapper},
-    },
-    ports::srv::Srv,
-    result::Result,
-};
+use crate::{ipc::IpcRequest, os::OwnedHandle, ports::srv::Srv, result::Result};
 
-use log::{debug, trace};
+use log::debug;
 
 use core::fmt;
-use core::mem::ManuallyDrop;
 
-#[derive(Debug)]
-struct SharedMemory {
-    sharedmem: ManuallyDrop<MappedBlock>,
-}
+mod shared_memory;
 
-impl SharedMemory {
-    fn new(memory_handle: OwnedHandle) -> Result<Self> {
-        const SIZE: usize = 0x2b0;
-        const SELF_PERM: MemoryPermission = MemoryPermission::R;
-        const HID_PERM: MemoryPermission = MemoryPermission::DontCare;
-        let sharedmem =
-            SharedMemoryMapper::global().map(memory_handle, SIZE, SELF_PERM, HID_PERM)?;
-
-        let sharedmem = ManuallyDrop::new(sharedmem);
-
-        Ok(Self { sharedmem })
-    }
-
-    unsafe fn read<T>(&self, offset: isize) -> T {
-        unsafe { (self.sharedmem.as_ptr().offset(offset) as *const T).read_volatile() }
-    }
-
-    fn current_update(&self) -> SystemTick {
-        let tick_count = unsafe { self.read(0) };
-
-        SystemTick::new(tick_count)
-    }
-
-    fn last_update(&self) -> SystemTick {
-        let tick_count = unsafe { self.read(2) };
-
-        SystemTick::new(tick_count)
-    }
-
-    fn current_index(&self) -> u32 {
-        let idx: u32 = unsafe { self.read(4) };
-        idx & 0b0111
-    }
-
-    fn current_pad_state(&self) -> u32 {
-        unsafe { self.read(5) }
-    }
-
-    unsafe fn pad_state(&self, index: u32) -> *const u32 {
-        debug_assert!(index < 8);
-        unsafe { self.sharedmem.as_ptr().offset(10 + (index * 4) as isize) }
-    }
-
-    fn pad_current(&self, index: u32) -> u32 {
-        unsafe { self.pad_state(index).offset(0).read_volatile() }
-    }
-
-    fn pad_pressed(&self, index: u32) -> u32 {
-        unsafe { self.pad_state(index).offset(1).read_volatile() }
-    }
-
-    fn pad_released(&self, index: u32) -> u32 {
-        unsafe { self.pad_state(index).offset(2).read_volatile() }
-    }
-}
-
-impl Drop for SharedMemory {
-    fn drop(&mut self) {
-        let sharedmem = unsafe { ManuallyDrop::take(&mut self.sharedmem) };
-
-        let _mem_handle = SharedMemoryMapper::global().unmap(sharedmem).ok();
-    }
-}
+use self::shared_memory::SharedMemory;
 
 #[derive(Debug)]
 pub struct Hid {
@@ -131,19 +56,69 @@ impl Hid {
         })
     }
 
-    fn enable_accelerometer(&self) -> Result<()> {
-        IpcRequest::command(0xa)
+    fn simple_command(&self, id: u16) -> Result<()> {
+        IpcRequest::command(id)
             .dispatch(&self.service_handle)
             .map(drop)
     }
 
-    pub fn last_keypad(&self) -> KeyPad {
-        trace!("tick (low): {:?}", self.sharedmem.current_update());
-        let index = self.sharedmem.current_index();
+    /// Start sampling the accelerometer; until then, [`Hid::accel`] returns stale data.
+    pub fn enable_accelerometer(&self) -> Result<()> {
+        self.simple_command(0x11)
+    }
 
-        let pad = self.sharedmem.pad_current(index);
+    pub fn disable_accelerometer(&self) -> Result<()> {
+        self.simple_command(0x12)
+    }
 
-        KeyPad::new(pad)
+    /// Start sampling the gyroscope; until then, [`Hid::gyro`] returns stale data.
+    pub fn enable_gyroscope(&self) -> Result<()> {
+        self.simple_command(0x13)
+    }
+
+    pub fn disable_gyroscope(&self) -> Result<()> {
+        self.simple_command(0x14)
+    }
+
+    pub fn pad_state(&self) -> PadState {
+        let state = self.sharedmem.pad();
+
+        PadState {
+            held: KeyPad(state.held()),
+            pressed: KeyPad(state.pressed()),
+            released: KeyPad(state.released()),
+            circle_pad: CirclePad::from(state.circle_pad()),
+        }
+    }
+
+    pub fn touch(&self) -> Option<Touch> {
+        let touch = self.sharedmem.touch();
+        if touch.is_active() {
+            Some(Touch {
+                x: touch.x(),
+                y: touch.y(),
+            })
+        } else {
+            None
+        }
+    }
+
+    pub fn accel(&self) -> Accel {
+        let accel = self.sharedmem.accel();
+        Accel {
+            x: accel.x(),
+            y: accel.y(),
+            z: accel.z(),
+        }
+    }
+
+    pub fn gyro(&self) -> Gyro {
+        let gyro = self.sharedmem.gyro();
+        Gyro {
+            roll: gyro.x(),
+            pitch: gyro.y(),
+            yaw: gyro.z(),
+        }
     }
 }
 
@@ -160,9 +135,20 @@ macro_rules! _keypad_key {
     };
 }
 
+#[allow(clippy::derivable_impls)]
+impl Default for KeyPad {
+    fn default() -> Self {
+        Self(0)
+    }
+}
+
 impl KeyPad {
     pub const fn new(bits: u32) -> Self {
         Self(bits)
+    }
+
+    pub const fn bits(&self) -> u32 {
+        self.0
     }
 
     pub const fn update(&mut self, new: Self) -> KeyPadChanged {
@@ -171,6 +157,10 @@ impl KeyPad {
 
         *self = new;
         KeyPadChanged { down, up }
+    }
+
+    pub fn read(&mut self, hid: &Hid) -> KeyPadChanged {
+        self.update(hid.pad_state().held)
     }
 
     _keypad_key! {a, 0}
@@ -234,4 +224,40 @@ impl fmt::Debug for KeyPad {
 
         keys.finish()
     }
+}
+
+pub struct CirclePad {
+    x: i16,
+    y: i16,
+}
+
+impl From<(i16, i16)> for CirclePad {
+    fn from((x, y): (i16, i16)) -> Self {
+        Self { x, y }
+    }
+}
+
+pub struct PadState {
+    pub held: KeyPad,
+    pub pressed: KeyPad,
+    pub released: KeyPad,
+    pub circle_pad: CirclePad,
+}
+
+pub struct Touch {
+    pub x: u16,
+    pub y: u16,
+}
+
+pub struct Accel {
+    pub x: i16,
+    pub y: i16,
+    pub z: i16,
+}
+
+/// Angular rate as reported by the gyroscope, in raw sensor units.
+pub struct Gyro {
+    pub roll: i16,
+    pub pitch: i16,
+    pub yaw: i16,
 }

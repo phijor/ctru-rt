@@ -16,7 +16,7 @@ use ctru_rt::{
     services::{
         apt::AptLock,
         gsp::gpu::{Gpu, Screen},
-        hid::Hid,
+        hid::{Hid, KeyPad},
     },
 };
 
@@ -42,7 +42,8 @@ fn run(srv: &Srv, apt: AptLock) -> Result<!> {
     game_top.seed(0x8765_4321);
 
     info!("Press START to exit");
-    while !hid.last_keypad().start() {
+    let mut keys = KeyPad::default();
+    while !keys.read(&hid).down.start() {
         gfx.with_pixels_rgb_mut(Screen::Bottom, |pixels| game_bot.draw(pixels));
         gfx.with_pixels_rgb_mut(Screen::Top, |pixels| game_top.draw(pixels));
 

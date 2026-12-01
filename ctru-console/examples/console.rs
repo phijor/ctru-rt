@@ -59,11 +59,11 @@ fn run() -> Result<()> {
     bottom.put_strln("xxxxx\rab");
     bottom.put_strln("äöü→ẞ");
 
-    let mut keys = KeyPad::new(0);
+    let mut keys = KeyPad::default();
     let mut done = false;
     let mut tick = 0usize;
     while !done {
-        let down = keys.update(hid.last_keypad()).down;
+        let down = keys.read(&hid).down;
 
         if down.start() {
             done = true;

@@ -38,7 +38,7 @@ fn run() -> Result<()> {
     let hid = Hid::init(&srv)?;
 
     loop {
-        let kpad = hid.last_keypad();
+        let kpad = hid.pad_state().held;
 
         info!("kpad = {:?}", kpad);
 

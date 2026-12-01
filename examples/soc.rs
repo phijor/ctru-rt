@@ -49,10 +49,10 @@ fn run(srv: &Srv, console: &ConsoleLog) -> Result<()> {
         })?
     };
 
-    let mut keys = KeyPad::new(0);
+    let mut keys = KeyPad::default();
     let mut done = false;
     while !done {
-        let down = keys.update(hid.last_keypad()).down;
+        let down = keys.read(&hid).down;
 
         if down.start() {
             done = true;

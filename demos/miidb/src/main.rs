@@ -33,7 +33,7 @@ use ctru_rt::{
         apt::AptLock,
         fs::{self, ArchiveId, Attributes, MediaType, OpenFlags, Path},
         gsp::gpu::{Gpu, Screen},
-        hid::Hid,
+        hid::{Hid, KeyPad},
     },
     thread,
 };
@@ -218,7 +218,8 @@ fn run(srv: &Srv, apt: AptLock) -> Result<!> {
     });
 
     bottom.put_strln("Loading Mii database...");
-    while !hid.last_keypad().start() {
+    let mut keys = KeyPad::default();
+    while !keys.read(&hid).down.start() {
         if let Some(loader) = loader.take_if(|loader| !loader.is_running()) {
             let _ = match loader.join()? {
                 Some(Ok(count)) => writeln!(bottom, "Found {count} Miis."),

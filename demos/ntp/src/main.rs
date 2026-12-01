@@ -68,14 +68,14 @@ impl App {
     fn run(&mut self) -> Result<()> {
         let mut gfx = Graphics::init_default(&mut self.gpu)?;
 
-        let mut keys = KeyPad::new(0);
+        let mut keys = KeyPad::default();
         let mut done = false;
 
         let mut ntp: Option<Ntp<'_>> = None;
 
         info!("Press A to get the time, press START to exit.");
         while !done {
-            let down = keys.update(self.hid.last_keypad()).down;
+            let down = keys.read(&self.hid).down;
 
             if down.start() {
                 done = true;

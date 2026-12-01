@@ -7,7 +7,13 @@
 
 use core::{panic::PanicInfo, time::Duration};
 
-use ctru_rt::{entry, ports::srv::Srv, result::Result, services::hid::Hid, svc};
+use ctru_rt::{
+    entry,
+    ports::srv::Srv,
+    result::Result,
+    services::hid::{Hid, KeyPad},
+    svc,
+};
 use log::{error, info};
 
 #[panic_handler]
@@ -22,7 +28,8 @@ fn run() -> Result<()> {
     let hid = Hid::init(&srv)?;
 
     info!("Press START to exit");
-    while !hid.last_keypad().start() {
+    let mut keys = KeyPad::default();
+    while !keys.read(&hid).down.start() {
         svc::sleep_thread(Duration::from_nanos(16_666_667));
     }
 
